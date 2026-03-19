@@ -1,0 +1,31 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id           String       @id @default(uuid())
+  fullName     String
+  email        String       @unique
+  passwordHash String
+  createdAt    DateTime     @default(now())
+  predictions  Prediction[]
+}
+
+model Prediction {
+  id             String   @id @default(uuid())
+  userId         String
+  imageName      String
+  plant          String
+  condition      String
+  confidence     Float
+  recommendation String
+  sourceModel    String
+  createdAt      DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
