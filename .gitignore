@@ -22,3 +22,7 @@ yarn-error.log*
 # OS/editor
 .DS_Store
 .vscode/
+
+#ml-models
+ml-service/best_model.keras
+ml-service/class_names.json

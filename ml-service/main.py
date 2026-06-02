@@ -1,3 +1,4 @@
+import warnings
 import base64
 import io
 import json
@@ -5,6 +6,9 @@ import os
 import urllib.error
 import urllib.request
 from typing import Any
+
+# Disable torch dynamic compilation to avoid C++ compiler requirement
+os.environ['TORCHDYNAMO_DISABLE'] = '1'
 
 import numpy as np
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
@@ -17,10 +21,13 @@ os.environ.setdefault("KERAS_BACKEND", "torch")
 import keras  # noqa: E402
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-ASSETS_DIR = os.path.join(BASE_DIR, "model_assets")
-MODEL_PATH = os.path.join(ASSETS_DIR, "best_model.keras")
-CLASS_FILE = os.path.join(ASSETS_DIR, "class_names.json")
+MODEL_PATH = os.path.join(BASE_DIR, "best_model.keras")
+CLASS_FILE = os.path.join(BASE_DIR, "class_names.json")
 IMG_SIZE = (300, 300)
+
+# Confidence thresholding to prevent false positives on non-leaf images
+MIN_CONFIDENCE_THRESHOLD = 40  # Minimum 40% confidence required
+UNCERTAIN_CONFIDENCE_RANGE = (40, 60)  # Between 40-60% is uncertain
 
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434/api/generate")
 OLLAMA_MODEL = os.environ.get("OLLAMA_MODEL", "llama3")
@@ -35,10 +42,17 @@ app.add_middleware(
 )
 
 
-with open(CLASS_FILE, "r", encoding="utf-8") as f:
+with open(CLASS_FILE, "r", encoding="utf-8-sig") as f:
     CLASS_NAMES = json.load(f)
 
-model = keras.models.load_model(MODEL_PATH)
+model = None
+if os.path.exists(MODEL_PATH) and os.path.getsize(MODEL_PATH) > 1000:
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", message=".*Skipping variable loading for optimizer.*")
+        model = keras.models.load_model(MODEL_PATH)
+else:
+    print(f"Warning: Model file not found or is too small: {MODEL_PATH}")
+    print("The prediction endpoint will not work until the model is available.")
 
 
 class RecommendationInput(BaseModel):
@@ -112,22 +126,41 @@ def _remove_background(img: Image.Image) -> Image.Image:
 def _fallback_recommendation(plant: str, condition: str) -> str:
     if "healthy" in condition.lower():
         return (
-            f"{plant} looks healthy. Keep monitoring weekly, maintain balanced nutrition, "
-            "and avoid prolonged leaf wetness to prevent disease outbreaks."
+            f"Great news! Your {plant} is looking healthy. Continue with regular monitoring "
+            "(weekly check-ups), maintain balanced nutrition and proper watering, ensure good air circulation, "
+            "and watch for any early signs of stress or disease. Consistent care keeps plants thriving!"
         )
     return (
-        f"For {plant} with {condition}, remove heavily infected leaves, avoid overhead irrigation, "
-        "improve spacing for airflow, sanitize tools, and apply locally approved treatment as needed."
+        f"Detected: {condition} on {plant}.\n\n"
+        f"IMMEDIATE: Remove heavily infected leaves and isolate the plant if growing with others.\n"
+        f"TREATMENT: Improve air circulation, reduce overhead watering, sanitize tools between cuts. "
+        f"Consider neem oil or sulfur spray (check local regulations).\n"
+        f"PREVENTION: Avoid leaf wetness, ensure proper spacing, maintain balanced nutrients.\n"
+        f"MONITOR: Check weekly for disease spread. Act early if worsening."
     )
 
 
 def _generate_recommendation(plant: str, condition: str) -> tuple[str, str]:
-    prompt = (
-        "You are an agronomy assistant. "
-        f"Plant: {plant}. Condition: {condition}. "
-        "Provide concise farmer-friendly recommendation in under 120 words with "
-        "immediate action, prevention, and monitoring advice."
-    )
+    # If plant is healthy, return a simple maintenance message
+    if "healthy" in condition.lower():
+        prompt = (
+            "You are an agronomy assistant. "
+            f"The {plant} plant is healthy. Provide a brief (under 50 words) positive message "
+            "about continuing good maintenance practices and regular monitoring to keep it healthy. "
+            "Be encouraging and supportive."
+        )
+    else:
+        prompt = (
+            "You are an expert agronomy and plant disease specialist. "
+            f"Plant Species: {plant}\nDetected Condition: {condition}\n\n"
+            "Provide a comprehensive, farmer-friendly action plan in under 120 words. "
+            "Structure your response with these sections:\n"
+            "1. IMMEDIATE ACTIONS: What to do right now to prevent spread\n"
+            "2. TREATMENT OPTIONS: Specific remedies (chemical or organic alternatives)\n"
+            "3. PREVENTION: How to avoid this condition in the future\n"
+            "4. MONITORING: Weekly checks or signs to watch for\n\n"
+            "Use simple language. Be specific and actionable. Assume the farmer has basic tools."
+        )
 
     payload: dict[str, Any] = {
         "model": OLLAMA_MODEL,
@@ -166,6 +199,9 @@ async def predict(
     use_rembg: bool = Form(False),
     use_tta: bool = Form(False),
 ):
+    if not model:
+        raise HTTPException(status_code=503, detail="Model is not loaded. Service unavailable.")
+    
     if not file.content_type or not file.content_type.startswith("image/"):
         raise HTTPException(status_code=400, detail="Only image uploads are allowed")
 
@@ -181,6 +217,20 @@ async def predict(
         preds = model.predict(_img_to_tensor(image), verbose=0)[0]
 
     top5_idx = np.argsort(preds)[::-1][:5]
+    top_confidence = float(preds[top5_idx[0]]) * 100
+    
+    # Check if the top prediction has sufficient confidence
+    if top_confidence < MIN_CONFIDENCE_THRESHOLD:
+        return {
+            "error": "low_confidence",
+            "message": "⚠️ Unable to identify crop leaves in this image. The image appears unclear or may not be a plant leaf.",
+            "suggestion": "Please try uploading:\n• A clearer image with better lighting\n• A close-up photo of the affected leaf\n• A crop leaf image (not other objects or scenery)\n\nAvoid shadows, glare, or blurry photos.",
+            "confidence": round(top_confidence, 2)
+        }
+    
+    # Warn if confidence is in uncertain range
+    has_uncertainty = MIN_CONFIDENCE_THRESHOLD <= top_confidence < UNCERTAIN_CONFIDENCE_RANGE[1]
+    
     top5 = []
     for idx in top5_idx:
         plant, condition = _format_class_name(CLASS_NAMES[int(idx)])
@@ -193,7 +243,13 @@ async def predict(
             }
         )
 
-    return {"top": top5[0], "top5": top5}
+    response = {"top": top5[0], "top5": top5}
+    
+    # Add warning if confidence is uncertain
+    if has_uncertainty:
+        response["warning"] = "Image quality is uncertain. Recommendation should be verified by an expert."
+    
+    return response
 
 
 @app.post("/recommendation")
@@ -203,3 +259,8 @@ def recommendation(payload: RecommendationInput):
         "recommendation": text,
         "source_model": source_model,
     }
+
+
+if __name__ == "__main__":
+    import uvicorn
+    uvicorn.run(app, host="0.0.0.0", port=8000)

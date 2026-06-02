@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
+import { login, signup, saveSession } from '../api';
 
 interface AuthPageProps {
   mode: 'login' | 'signup';
@@ -10,13 +11,22 @@ export default function AuthPage({ mode, onAuthSuccess }: AuthPageProps) {
   const navigate = useNavigate();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [fullName, setFullName] = useState('');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
 
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setLoading(true);
     setError('');
     try {
-      await new Promise((resolve) => setTimeout(resolve, 400));
+      let response;
+      if (mode === 'login') {
+        response = await login({ email, password });
+      } else {
+        response = await signup({ fullName, email, password });
+      }
+      saveSession(response);
       onAuthSuccess();
       navigate('/dashboard', { replace: true });
     } catch (err) {
@@ -36,7 +46,7 @@ export default function AuthPage({ mode, onAuthSuccess }: AuthPageProps) {
               <span className="text-white text-2xl">🌿</span>
             </div>
             <span className="text-2xl font-bold bg-gradient-to-r from-green-700 to-emerald-600 bg-clip-text text-transparent">
-              AgriShield AI
+              SA
             </span>
           </Link>
         </div>
@@ -60,6 +70,8 @@ export default function AuthPage({ mode, onAuthSuccess }: AuthPageProps) {
                 <input
                   type="text"
                   required
+                  value={fullName}
+                  onChange={(e) => setFullName(e.target.value)}
                   placeholder="Your name"
                   className="w-full px-4 py-3 border-2 border-gray-200 rounded-xl focus:border-green-500 focus:ring-4 focus:ring-green-100 outline-none transition-all"
                 />
@@ -73,6 +85,8 @@ export default function AuthPage({ mode, onAuthSuccess }: AuthPageProps) {
               <input
                 type="email"
                 required
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
                 placeholder="you@example.com"
                 className="w-full px-4 py-3 border-2 border-gray-200 rounded-xl focus:border-green-500 focus:ring-4 focus:ring-green-100 outline-none transition-all"
               />
@@ -86,6 +100,8 @@ export default function AuthPage({ mode, onAuthSuccess }: AuthPageProps) {
                 type="password"
                 required
                 minLength={6}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
                 placeholder="Minimum 6 characters"
                 className="w-full px-4 py-3 border-2 border-gray-200 rounded-xl focus:border-green-500 focus:ring-4 focus:ring-green-100 outline-none transition-all"
               />

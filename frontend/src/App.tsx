@@ -3,6 +3,7 @@ import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import HomePage from './components/HomePage';
 import AuthPage from './components/AuthPage';
 import DashboardPage from './components/DashboardPage';
+import { clearSession } from './api';
 
 const AUTH_STORAGE_KEY = 'crop_ai_auth';
 
@@ -46,6 +47,7 @@ export default function App() {
 
   function onLogout() {
     persistAuthState(false);
+    clearSession();
     setIsAuthed(false);
   }
 

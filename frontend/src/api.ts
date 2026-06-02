@@ -15,21 +15,28 @@ export interface AuthResponse {
 }
 
 export interface PredictionResponse {
-  id: string;
-  top: {
+  id?: string;
+  top?: {
     plant: string;
     condition: string;
     confidence: number;
   };
-  top5: Array<{
+  top5?: Array<{
     rank: number;
     plant: string;
     condition: string;
     confidence: number;
   }>;
-  recommendation: string;
-  recommendationSource: string;
-  createdAt: string;
+  recommendation?: string;
+  recommendationSource?: string;
+  createdAt?: string;
+  uploadedImageUrl?: string;
+  // Error response fields
+  error?: string;
+  message?: string;
+  confidence?: number;
+  suggestion?: string;
+  warning?: string;
 }
 
 export interface PredictionHistoryItem {
